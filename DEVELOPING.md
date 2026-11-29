@@ -180,6 +180,15 @@ samples directly in its IOProc; a device with a different rate is resampled in i
 (created and pre-warmed in `BGMPlayThrough::CreateResamplers`, configured with `kConverterPrimeMethod_None` for
 real-time safety), so all the enabled devices play the same audio in sync.
 
+Resampled devices get continuous drift correction (like the "drift" quality of a macOS aggregate device's
+subdevices). Each resampling output device's hardware clock runs at a slightly different rate than the input's, so
+left alone its read head in the ring buffer would drift relative to the write head. The IOProc measures the
+read/write head separation each cycle, low-passes the per-cycle change into a drift-rate estimate (a
+~32-cycle time constant), and applies a clamped, sub-frame-accumulated nudge to the read head's advance in
+`ResamplerInputProc`. The correction is a tiny fraction of a cycle's worth of frames, so the devices stay in sync
+without audible jumps or clicks. A threshold safety net (re-anchor the read head to the write head and reset the
+converter) remains for when the separation grows large anyway.
+
 BGMApp stores a small amount of state data using [User
 Defaults](https://developer.apple.com/library/content/documentation/Cocoa/Conceptual/UserDefaults/AboutPreferenceDomains/AboutPreferenceDomains.html)
 -- whether auto-pause is enabled, which music player to pause, and the per-output-device settings (see above). Other

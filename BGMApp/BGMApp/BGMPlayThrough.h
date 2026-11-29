@@ -35,6 +35,12 @@
 //  input at the input rate, regardless of its own rate. A same-rate device skips the resampler
 //  entirely, so matched-rate devices have no extra cost.
 //
+//  Each resampler's read head is continuously adjusted to counteract its device's clock drift (a
+//  proportional controller on the read/write head separation, nudging the read head's advance by a
+//  fraction of a frame per IO cycle), so a drifting device stays in sync with the others without
+//  ever jumping. A threshold re-anchor of the read head remains as a safety net for the
+//  catastrophic case (see the output IOProc).
+//
 //  Apple's CAPlayThrough sample code (https://developer.apple.com/library/mac/samplecode/CAPlayThrough/Introduction/Intro.html)
 //  has a similar class, but I couldn't get it fast enough to use here. Soundflower also has a similar class
 //  (https://github.com/mattingalls/Soundflower/blob/master/SoundflowerBed/AudioThruEngine.h) that seems to be based on Apple
@@ -257,6 +263,16 @@ private:
         // Allocated in CreateResamplers and freed here (or in DestroyResamplers).
         Byte* __nullable                   resamplerInputBuffer = nullptr;
         UInt32                             resamplerInputBufferSize = 0;
+
+        // Continuous drift correction for the resampler (see the output IOProc): a low-pass
+        // estimate of this device's per-cycle clock drift (in input frames), the fractional part
+        // of the skip to apply, and the skip itself, applied once per IO cycle in
+        // ResamplerInputProc. All four are only touched by this device's IO thread (the resampler's
+        // input callback runs synchronously inside its IOProc), so they need no locking.
+        SInt64                             driftErrorPrev = 0;
+        Float64                            driftRateEst = 0.0;
+        Float64                            driftSkipAcc = 0.0;
+        SInt64                             driftPendingSkip = 0;
 
         ~OutputDevice()
         {

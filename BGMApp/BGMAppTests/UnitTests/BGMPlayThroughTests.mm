@@ -130,6 +130,62 @@ public:
         return false;
     }
 
+    /*! @return The resampler's read head (in input sample time) for the device, or -1 if the
+     *         device isn't one of the playthrough's output devices. */
+    static CARingBuffer::SampleTime ResamplerReadHead(const BGMPlayThrough& inPlayThrough, AudioObjectID inDeviceID)
+    {
+        for(const auto& outputDevice : inPlayThrough.mOutputDevices)
+        {
+            if(outputDevice->device.GetObjectID() == inDeviceID)
+            {
+                return outputDevice->resamplerInputSampleTime;
+            }
+        }
+        return -1;
+    }
+
+    static void SetResamplerReadHead(BGMPlayThrough& inPlayThrough,
+                                     AudioObjectID inDeviceID,
+                                     CARingBuffer::SampleTime inSampleTime)
+    {
+        for(auto& outputDevice : inPlayThrough.mOutputDevices)
+        {
+            if(outputDevice->device.GetObjectID() == inDeviceID)
+            {
+                outputDevice->resamplerInputSampleTime = inSampleTime;
+            }
+        }
+    }
+
+    /*! @return The device's drift-rate estimate (per-cycle drift, in input frames), or 0 if the
+     *         device isn't one of the playthrough's output devices. */
+    static Float64 DriftRateEst(const BGMPlayThrough& inPlayThrough, AudioObjectID inDeviceID)
+    {
+        for(const auto& outputDevice : inPlayThrough.mOutputDevices)
+        {
+            if(outputDevice->device.GetObjectID() == inDeviceID)
+            {
+                return outputDevice->driftRateEst;
+            }
+        }
+        return 0.0;
+    }
+
+    /*! Zeroes the device's drift-correction controller state (for the drift tests). */
+    static void ResetDriftController(BGMPlayThrough& inPlayThrough, AudioObjectID inDeviceID)
+    {
+        for(auto& outputDevice : inPlayThrough.mOutputDevices)
+        {
+            if(outputDevice->device.GetObjectID() == inDeviceID)
+            {
+                outputDevice->driftErrorPrev = 0;
+                outputDevice->driftRateEst = 0.0;
+                outputDevice->driftSkipAcc = 0.0;
+                outputDevice->driftPendingSkip = 0;
+            }
+        }
+    }
+
     /*!
      * Calls the input and output IOProcs directly to move inFrames frames of audio through the
      * playthrough's ring buffer.
@@ -248,6 +304,67 @@ public:
                                                   &dummyTime,
                                                   inFetchedABL,
                                                   &outTime,
+                                                  &inPlayThrough);
+    }
+
+    /*!
+     * Stores inFrames frames of inValue into the ring buffer starting at inSampleTime (the
+     * write head ends up at inSampleTime). For tests that need to move the write head
+     * independently of the output device's read head (drift-correction tests).
+     */
+    static OSStatus StoreInput(BGMPlayThrough& inPlayThrough,
+                               const BGMAudioDevice& inInputDevice,
+                               UInt32 inFrames,
+                               Float32 inValue,
+                               SInt64 inSampleTime)
+    {
+        SetInputIOProcState(inPlayThrough, BGMPlayThrough::IOState::Running);
+
+        AudioTimeStamp dummyTime;
+        memset(&dummyTime, 0, sizeof(dummyTime));
+        AudioBufferList dummyABL;
+        memset(&dummyABL, 0, sizeof(dummyABL));
+
+        AudioBufferList inABL = MakeStereoFloatABL(inFrames, inValue);
+        AudioTimeStamp inTime;
+        memset(&inTime, 0, sizeof(inTime));
+        inTime.mSampleTime = inSampleTime;
+        OSStatus err = BGMPlayThrough::InputDeviceIOProc(inInputDevice.GetObjectID(),
+                                                         &dummyTime,
+                                                         &inABL,
+                                                         &inTime,
+                                                         &dummyABL,
+                                                         &dummyTime,
+                                                         &inPlayThrough);
+        free(inABL.mBuffers[0].mData);
+
+        return err;
+    }
+
+    /*!
+     * Calls the output device's IOProc once to produce inOutputFrames of output. The caller must
+     * free inFetchedABL's mData. (DriveResampler also stores input first; this doesn't.)
+     */
+    static OSStatus DriveOutput(BGMPlayThrough& inPlayThrough,
+                                AudioObjectID inOutputDeviceID,
+                                UInt32 inOutputFrames,
+                                AudioBufferList* inFetchedABL)
+    {
+        SetOutputDeviceIOProcState(inPlayThrough, inOutputDeviceID, BGMPlayThrough::IOState::Running);
+
+        *inFetchedABL = MakeStereoFloatABL(inOutputFrames, /* garbage = */ -1234.5f);
+
+        AudioTimeStamp dummyTime;
+        memset(&dummyTime, 0, sizeof(dummyTime));
+        AudioBufferList dummyABL;
+        memset(&dummyABL, 0, sizeof(dummyABL));
+
+        return BGMPlayThrough::OutputDeviceIOProc(inOutputDeviceID,
+                                                  &dummyTime,
+                                                  &dummyABL,
+                                                  &dummyTime,
+                                                  inFetchedABL,
+                                                  &dummyTime,
                                                   &inPlayThrough);
     }
 
@@ -402,6 +519,139 @@ private:
     BGMPlayThroughTestAccess::StopIOProcs(playThrough);
 
     free(outABL.mBuffers[0].mData);
+}
+
+- (void) testOutputDeviceIOProc_DriftCorrection_CompensatesDeviceRunningAhead {
+    auto secondOutputMock = MockAudioObjects::CreateMockDevice("Mock Second Output Device");
+    BGMAudioDevice secondOutput(secondOutputMock->GetObjectID());
+
+    // First output at 48000 (sets the ring buffer's rate), second at 44100 (needs resampling).
+    outputDevice.SetNominalSampleRate(48000.0);
+
+    BGMPlayThrough playThrough(inputDevice, { outputDevice, secondOutput });
+    playThrough.Activate();
+
+    // Store 2000 frames of input at sample time 0 (the write head), then run one IO cycle (which
+    // anchors the read head at the write head).
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::StoreInput(playThrough, inputDevice, 2000, 1.0f, 0));
+    AudioBufferList outABL;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL));
+    free(outABL.mBuffers[0].mData);
+
+    // Measure the unconstrained input pull for one IO cycle: with the read head at the write
+    // head (separation zero) the controller applies no skip, so the read head's advance is the
+    // resampler's own input consumption for 200 output frames.
+    BGMPlayThroughTestAccess::SetResamplerReadHead(playThrough, secondOutput.GetObjectID(), 0);
+    BGMPlayThroughTestAccess::ResetDriftController(playThrough, secondOutput.GetObjectID());
+    AudioBufferList outABL2;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL2));
+    free(outABL2.mBuffers[0].mData);
+    const CARingBuffer::SampleTime unconstrainedPull =
+            BGMPlayThroughTestAccess::ResamplerReadHead(playThrough, secondOutput.GetObjectID());
+    XCTAssertGreaterThan((int)unconstrainedPull, 100, @"Sanity: the resampler should have consumed input");
+
+    // Simulate the device's hardware clock running fast: its read head is now 500 input frames
+    // ahead of the write head, as if it consumed more than the input produced.
+    BGMPlayThroughTestAccess::SetResamplerReadHead(playThrough,
+                                                    secondOutput.GetObjectID(),
+                                                    /* ahead of the write head (0) by */ 500);
+
+    // Run another IO cycle. The continuous drift correction should detect the device running
+    // ahead and slow its consumption: the read head should advance by less than the
+    // unconstrained pull, by a modest amount (the controller's first-cycle correction for a 500
+    // frame separation is ~500/32 ~= 15 input frames).
+    AudioBufferList outABL3;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL3));
+    free(outABL3.mBuffers[0].mData);
+    const CARingBuffer::SampleTime advance =
+            BGMPlayThroughTestAccess::ResamplerReadHead(playThrough, secondOutput.GetObjectID())
+                    - 500;
+    XCTAssertLessThan((int)advance, (int)unconstrainedPull,
+                      @"A device running ahead of the input should consume less than the unconstrained pull");
+    XCTAssertGreaterThan((int)advance, (int)unconstrainedPull - 40,
+                         @"The correction should be a modest fraction of a cycle, not a large jump");
+    const Float64 rateEst =
+            BGMPlayThroughTestAccess::DriftRateEst(playThrough, secondOutput.GetObjectID());
+    XCTAssertTrue(rateEst > 10.0 && rateEst < 25.0,
+                  @"The drift estimate should indicate the device is running ahead of the input (got %f)",
+                  rateEst);
+
+    BGMPlayThroughTestAccess::StopIOProcs(playThrough);
+}
+
+- (void) testOutputDeviceIOProc_DriftCorrection_CompensatesDeviceRunningBehind {
+    auto secondOutputMock = MockAudioObjects::CreateMockDevice("Mock Second Output Device");
+    BGMAudioDevice secondOutput(secondOutputMock->GetObjectID());
+
+    // First output at 48000 (sets the ring buffer's rate), second at 44100 (needs resampling).
+    outputDevice.SetNominalSampleRate(48000.0);
+
+    BGMPlayThrough playThrough(inputDevice, { outputDevice, secondOutput });
+    playThrough.Activate();
+
+    // Store 2000 frames of input at sample time 0 (the write head), then run one IO cycle (which
+    // anchors the read head at the write head).
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::StoreInput(playThrough, inputDevice, 2000, 1.0f, 0));
+    AudioBufferList outABL;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL));
+    free(outABL.mBuffers[0].mData);
+
+    // Measure the unconstrained input pull for one IO cycle (read head at the write head, no skip).
+    BGMPlayThroughTestAccess::SetResamplerReadHead(playThrough, secondOutput.GetObjectID(), 0);
+    BGMPlayThroughTestAccess::ResetDriftController(playThrough, secondOutput.GetObjectID());
+    AudioBufferList outABL2;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL2));
+    free(outABL2.mBuffers[0].mData);
+    const CARingBuffer::SampleTime unconstrainedPull =
+            BGMPlayThroughTestAccess::ResamplerReadHead(playThrough, secondOutput.GetObjectID());
+
+    // Simulate the device's hardware clock running slow: the input advances (the write head moves
+    // to 2000) while the read head stays where it is, so the device is now ~1800 input frames
+    // behind the input.
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::StoreInput(playThrough, inputDevice, 2000, 1.0f, 2000));
+
+    // Run another IO cycle. The continuous drift correction should detect the device falling
+    // behind and speed its consumption to catch up: the read head should advance by more than
+    // the unconstrained pull, by a bounded amount (the controller's correction is clamped to a
+    // quarter of the cycle's output, 50 input frames here).
+    const CARingBuffer::SampleTime readHeadBefore =
+            BGMPlayThroughTestAccess::ResamplerReadHead(playThrough, secondOutput.GetObjectID());
+    XCTAssertLessThan((long)readHeadBefore, 2000L, @"The read head should be behind the write head");
+    AudioBufferList outABL3;
+    XCTAssertEqual(noErr, BGMPlayThroughTestAccess::DriveOutput(playThrough,
+                                                                 secondOutput.GetObjectID(),
+                                                                 /* output frames = */ 200,
+                                                                 &outABL3));
+    free(outABL3.mBuffers[0].mData);
+    const CARingBuffer::SampleTime advance =
+            BGMPlayThroughTestAccess::ResamplerReadHead(playThrough, secondOutput.GetObjectID())
+                    - readHeadBefore;
+    XCTAssertGreaterThan((int)advance, (int)unconstrainedPull,
+                         @"A device behind the input should consume more than the unconstrained pull to catch up");
+    XCTAssertLessThan((int)advance, (int)unconstrainedPull + 60,
+                      @"The correction should be bounded, not a large jump");
+    const Float64 rateEst =
+            BGMPlayThroughTestAccess::DriftRateEst(playThrough, secondOutput.GetObjectID());
+    XCTAssertTrue(rateEst < -50.0,
+                  @"The drift estimate should indicate the device is falling behind the input (got %f)",
+                  rateEst);
+
+    BGMPlayThroughTestAccess::StopIOProcs(playThrough);
 }
 
 - (void) testActivate_SameSampleRateOutputDevicesSucceeds {

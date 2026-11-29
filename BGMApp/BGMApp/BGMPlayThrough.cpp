@@ -588,6 +588,10 @@ void    BGMPlayThrough::DestroyResamplers()
         }
         outputDevice->resamplerInputBufferSize = 0;
         outputDevice->resamplerInputSampleTime = -1;
+        outputDevice->driftErrorPrev = 0;
+        outputDevice->driftRateEst = 0.0;
+        outputDevice->driftSkipAcc = 0.0;
+        outputDevice->driftPendingSkip = 0;
         outputDevice->needsResampling = false;
     }
 }
@@ -649,8 +653,36 @@ OSStatus    BGMPlayThrough::ResamplerInputProc(AudioConverterRef                
     CARingBufferError err =
             state->buffer->Fetch(ioData, frames, record->resamplerInputSampleTime);
     // Advance the read position by the number of frames we used (the full requested amount, even
-    // if Fetch zero-filled part of it because it wasn't in the buffer yet).
-    record->resamplerInputSampleTime += frames;
+    // if Fetch zero-filled part of it because it wasn't in the buffer yet), plus the
+    // drift-correction skip (see the output IOProc). The skip is a small per-cycle nudge of this
+    // device's consumption rate that matches its hardware clock to the input's, so the read head
+    // neither runs ahead of nor falls behind the write head. It's applied once per IO cycle, in
+    // this callback (the IOProc zeros it after the first call).
+    SInt64 advance = static_cast<SInt64>(frames);
+    if(record->driftPendingSkip != 0)
+    {
+        SInt64 skip = record->driftPendingSkip;
+        record->driftPendingSkip = 0;
+
+        // Clamp against this fetch so a large correction can't consume (or re-read) more than
+        // half the data we just read. (The IOProc clamps it against the cycle's output too.)
+        const SInt64 maxSkip = static_cast<SInt64>(frames) / 2;
+        if(skip > maxSkip)
+        {
+            skip = maxSkip;
+        }
+        if(skip < -maxSkip)
+        {
+            skip = -maxSkip;
+        }
+
+        advance += skip;
+        if(advance < 1)
+        {
+            advance = 1;   // Always make forward progress.
+        }
+    }
+    record->resamplerInputSampleTime += advance;
 
     if(err != kCARingBufferError_OK)
     {
@@ -1453,25 +1485,42 @@ OSStatus    BGMPlayThrough::OutputDeviceIOProc(AudioObjectID           inDevice,
                 // data, so there's data to read).
                 record->resamplerInputSampleTime =
                         static_cast<CARingBuffer::SampleTime>(refCon->mLastInputSampleTime);
+                // Fresh controller state for this (re)start.
+                record->driftErrorPrev = 0;
+                record->driftRateEst = 0.0;
+                record->driftSkipAcc = 0.0;
+                record->driftPendingSkip = 0;
             }
 
-            // Drift correction (mirrors the fast path below): this device's hardware clock isn't
-            // locked to the input device's, so the read head (in input sample time) drifts away
-            // from the write head while they run. Bluetooth sinks in particular can drift fast
-            // enough that, without correction, the read head either runs ahead of the available
-            // data (the resampler would read silence forever) or falls so far behind that the
-            // data it wants has been overwritten (the resampler would stall).
+            // Drift correction: this device's hardware clock isn't locked to the input device's,
+            // so the read head (in input sample time) drifts away from the write head while they
+            // run. Bluetooth sinks in particular can drift fast enough that, without correction,
+            // the read head either runs ahead of the available data (the resampler would read
+            // silence forever) or falls so far behind that the data it wants has been overwritten
+            // (the resampler would stall).
             //
-            // Re-anchor the read head to the latest input when it drifts more than a threshold in
-            // either direction. This costs a brief discontinuity, but keeps this device in sync
-            // with the others.
+            // The correction has two parts:
+            //
+            // 1. Continuous (the normal case): a proportional controller measures the per-cycle
+            //    change in the read/write head separation (a low-pass of the drift), and counteracts
+            //    it by nudging the read head's advance in ResamplerInputProc by a fraction of a
+            //    frame per cycle (record->driftPendingSkip). The consumption rate is thus matched
+            //    to the input rate, so the separation -- and this device's delay relative to the
+            //    other devices -- stays constant, with no discontinuities. The correction needed is
+            //    on the order of the device's clock error (hundreds of parts per million), so it's
+            //    far too small to hear as a tempo or pitch change.
+            //
+            // 2. Safety net (the catastrophic case): if the separation exceeds a threshold in
+            //    either direction, or the read head is outside the buffer's bounds, re-anchor the
+            //    read head to the latest input and discard the converter's buffered input. This
+            //    costs a brief discontinuity, but keeps this device in sync with the others.
             {
                 const CARingBuffer::SampleTime writeHead = lastInputSampleTime;
                 const CARingBuffer::SampleTime readHead = record->resamplerInputSampleTime;
 
-                // Drift by more than a quarter of the ring buffer (~50 ms with the default buffer
-                // size): small enough to keep this device roughly in sync with the others, large
-                // enough that re-anchoring (and its click) is rare.
+                // A quarter of the ring buffer (~50 ms with the default buffer size): the
+                // continuous controller should keep the separation far below this, so a
+                // re-anchor (and its click) should be rare.
                 const CARingBuffer::SampleTime capacityFrames =
                         refCon->mBufferCapacityFrames.load();
                 const CARingBuffer::SampleTime resyncThreshold =
@@ -1500,11 +1549,48 @@ OSStatus    BGMPlayThrough::OutputDeviceIOProc(AudioObjectID           inDevice,
                                                         record->inToOutSampleOffset);
 
                     record->resamplerInputSampleTime = writeHead;
+                    // The re-anchor resets the separation to zero; the drift rate (driftRateEst)
+                    // still describes the clock mismatch, so it's kept.
+                    record->driftErrorPrev = 0;
 
                     // Discard the resampler's buffered (pre-jump) input so it doesn't emit stale
                     // samples after the jump.
                     AudioConverterReset(static_cast<AudioConverterRef>(record->converter));
                 }
+
+                // Continuous correction: estimate and counteract the per-cycle drift (see above).
+                // Measured before this cycle's consumption, so it includes the effect of the
+                // previous cycle's skip (that's the feedback).
+                const CARingBuffer::SampleTime separation =
+                        record->resamplerInputSampleTime - writeHead;
+                const CARingBuffer::SampleTime deltaSeparation =
+                        separation - record->driftErrorPrev;
+
+                // Low-pass the per-cycle drift so one-off events (the converter filling its
+                // internal buffer, a sample time restarting) don't produce a large correction.
+                // The time constant is ~32 IO cycles.
+                record->driftRateEst +=
+                        (static_cast<Float64>(deltaSeparation) - record->driftRateEst) * (1.0 / 32.0);
+                record->driftSkipAcc -= record->driftRateEst;
+
+                SInt64 skip = static_cast<SInt64>(record->driftSkipAcc);
+                record->driftSkipAcc -= static_cast<Float64>(skip);
+
+                // Defensive clamp: in normal operation the skip is a fraction of a frame per
+                // cycle. Keep it well below this cycle's output. (ResamplerInputProc also clamps
+                // it against the frames it actually fetches.)
+                const SInt64 maxSkip = static_cast<SInt64>(framesToOutput) / 4;
+                if(skip > maxSkip)
+                {
+                    skip = maxSkip;
+                }
+                if(skip < -maxSkip)
+                {
+                    skip = -maxSkip;
+                }
+
+                record->driftPendingSkip = skip;
+                record->driftErrorPrev = separation;
             }
 
             ResamplerCallbackState resamplerState;
