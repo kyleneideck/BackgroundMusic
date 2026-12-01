@@ -187,7 +187,8 @@ static const SInt32 kDefaultMixerVolume =
 #pragma mark Spotify Volume
 
 - (void) refreshSpotifyVolume {
-    if (!userDefaults.linkSpotifyVolume && userDefaults.spotifyMixerVolumeBeforeLink == -1) {
+    if (!userDefaults.linkSpotifyVolume && !linkedSpotifyApp &&
+        userDefaults.spotifyMixerVolumeBeforeLink == -1) {
         return;
     }
 
@@ -197,13 +198,15 @@ static const SInt32 kDefaultMixerVolume =
     }
     NSRunningApplication* app =
         [NSRunningApplication runningApplicationsWithBundleIdentifier:BGMNN(bundleID)].firstObject;
-    if (app) {
-        if (userDefaults.linkSpotifyVolume) {
-            [self updateSpotifyVolume:nil forApp:app];
-        } else {
-            ++spotifyVolumeRequest;
-            [self restoreSpotifyMixerForApp:app];
-        }
+    if (!app) {
+        linkedSpotifyApp = nil;
+        return;
+    }
+    if (userDefaults.linkSpotifyVolume) {
+        [self updateSpotifyVolume:nil forApp:app];
+    } else {
+        ++spotifyVolumeRequest;
+        [self restoreSpotifyMixerForApp:app];
     }
 }
 

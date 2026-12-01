@@ -205,7 +205,7 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
     for (NSView* subview in item.view.subviews) {
         if ([subview isKindOfClass:BGMAVM_VolumeSlider.class]) {
             BGMAVM_VolumeSlider* slider = (BGMAVM_VolumeSlider*)subview;
-            // Send a single Apple event at the end of the drag in linked mode.
+            // Send one volume change at the end of the drag in linked mode.
             slider.continuous = !linked;
             [slider setRelativeVolume:volume];
         }
