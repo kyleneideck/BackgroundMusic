@@ -51,6 +51,8 @@ like it, feel free to [create an issue](https://github.com/kyleneideck/Backgroun
 
 **Background Music** provides a volume slider for each application running your system. You can boost quiet applications above their maximum volume.
 
+Enable **Preferences > Link Spotify volume** to control Spotify's own volume from the menu bar. The slider refreshes when you open the menu.
+
 ## Recording system audio
 
 You can record system audio with **Background Music**. With **Background Music** running, launch **QuickTime Player** and select **File > New Audio Recording** (or **New Screen Recording**, **New Movie Recording**). Then click the dropdown menu (`⌄`) next to the record button and select **Background Music** as the input device.

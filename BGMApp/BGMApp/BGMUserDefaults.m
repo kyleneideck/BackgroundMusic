@@ -31,6 +31,8 @@
 
 // Keys
 static NSString* const kDefaultKeyAutoPauseMusicEnabled = @"AutoPauseMusicEnabled";
+static NSString* const kDefaultKeyLinkSpotifyVolume     = @"LinkSpotifyVolume";
+static NSString* const kDefaultKeySpotifyMixerVolume    = @"SpotifyMixerVolumeBeforeLink";
 static NSString* const kDefaultKeySelectedMusicPlayerID = @"SelectedMusicPlayerID";
 static NSString* const kDefaultKeyPreferredDeviceUIDs   = @"PreferredDeviceUIDs";
 static NSString* const kDefaultKeyStatusBarIcon         = @"StatusBarIcon";
@@ -61,6 +63,7 @@ static NSString* const kKeychainLabelGPMDPAuthCode =
         // be selected. See BGMMusicPlayers.)
         NSDictionary* defaultsDict = @{ 
             kDefaultKeyAutoPauseMusicEnabled: @YES,
+            kDefaultKeyLinkSpotifyVolume: @NO,
             kDefaultKeyPauseDelayMS: @1500,
             kDefaultKeyMaxUnpauseDelayMS: @3500
         };
@@ -121,6 +124,24 @@ static NSString* const kKeychainLabelGPMDPAuthCode =
     // Clamp to reasonable range: 0ms to 10000ms
     NSUInteger clampedDelay = MAX(0, MIN(10000, maxUnpauseDelayMS));
     [self setInt:kDefaultKeyMaxUnpauseDelayMS to:(NSInteger)clampedDelay];
+}
+
+#pragma mark Spotify Volume
+
+- (BOOL) linkSpotifyVolume {
+    return [self getBool:kDefaultKeyLinkSpotifyVolume];
+}
+
+- (void) setLinkSpotifyVolume:(BOOL)linkSpotifyVolume {
+    [self setBool:kDefaultKeyLinkSpotifyVolume to:linkSpotifyVolume];
+}
+
+- (NSInteger) spotifyMixerVolumeBeforeLink {
+    return [self getInt:kDefaultKeySpotifyMixerVolume or:-1];
+}
+
+- (void) setSpotifyMixerVolumeBeforeLink:(NSInteger)volume {
+    [self setInt:kDefaultKeySpotifyMixerVolume to:volume];
 }
 
 - (NSArray<NSString*>*) preferredDeviceUIDs {

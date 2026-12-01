@@ -26,5 +26,10 @@
 
 @interface BGMSpotify : BGMMusicPlayerBase<BGMMusicPlayer>
 
+// Reads the volume, or sets it when a value is supplied. May ask for Automation permission
+// on a read, so call this off the main thread. Returns nil if Spotify cannot be controlled.
+- (NSNumber* _Nullable) volumeForApplication:(NSRunningApplication* _Nonnull)application
+                               settingVolume:(NSNumber* _Nullable)volume;
+
 @end
 

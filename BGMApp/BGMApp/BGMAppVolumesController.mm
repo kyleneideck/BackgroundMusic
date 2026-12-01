@@ -29,6 +29,8 @@
 #import "BGM_Types.h"
 #import "BGM_Utils.h"
 #import "BGMAppVolumes.h"
+#import "BGMMusicPlayers.h"
+#import "BGMSpotify.h"
 
 // PublicUtility Includes
 #import "CACFArray.h"
@@ -40,19 +42,38 @@
 
 #pragma clang assume_nonnull begin
 
+static const SInt32 kDefaultMixerVolume =
+    (kAppRelativeVolumeMinRawValue + kAppRelativeVolumeMaxRawValue) / 2;
+
 @implementation BGMAppVolumesController {
     // The App Volumes UI.
     BGMAppVolumes* appVolumes;
     BGMAudioDeviceManager* audioDevices;
+    BGMUserDefaults* userDefaults;
+    BGMSpotify* __nullable spotify;
+    NSRunningApplication* __nullable linkedSpotifyApp;
+    dispatch_queue_t spotifyVolumeQueue;
+    NSUInteger spotifyVolumeRequest;
 }
 
 #pragma mark Initialisation
 
 - (id) initWithMenu:(NSMenu*)menu
       appVolumeView:(NSView*)view
-       audioDevices:(BGMAudioDeviceManager*)devices {
+       audioDevices:(BGMAudioDeviceManager*)devices
+       musicPlayers:(BGMMusicPlayers*)musicPlayers
+       userDefaults:(BGMUserDefaults*)defaults {
     if ((self = [super init])) {
         audioDevices = devices;
+        userDefaults = defaults;
+        spotifyVolumeQueue = dispatch_queue_create("com.bearisdriving.BGM.SpotifyVolume",
+                                                   DISPATCH_QUEUE_SERIAL);
+        for (id<BGMMusicPlayer> player in musicPlayers.musicPlayers) {
+            if ([player isKindOfClass:BGMSpotify.class]) {
+                spotify = (BGMSpotify*)player;
+                break;
+            }
+        }
         appVolumes = [[BGMAppVolumes alloc] initWithController:self
                                                        bgmMenu:menu
                                                  appVolumeView:view];
@@ -130,9 +151,8 @@
         appVolume.GetCACFString(CFSTR(kBGMAppVolumesKey_BundleID), bundleID);
 
         pid_t pid;
-        appVolume.GetSInt32(CFSTR(kBGMAppVolumesKey_ProcessID), pid);
-
-        if ((app.processIdentifier == pid) ||
+        BOOL hasPID = appVolume.GetSInt32(CFSTR(kBGMAppVolumesKey_ProcessID), pid);
+        if ((hasPID && app.processIdentifier == pid) ||
             [app.bundleIdentifier isEqualToString:(__bridge NSString*)bundleID.GetCFString()]) {
             // Found a match, so read the volume and pan.
             appVolume.GetSInt32(CFSTR(kBGMAppVolumesKey_RelativeVolume), volumeAndPan.volume);
@@ -164,11 +184,100 @@
     }
 }
 
+#pragma mark Spotify Volume
+
+- (void) refreshSpotifyVolume {
+    if (!userDefaults.linkSpotifyVolume && userDefaults.spotifyMixerVolumeBeforeLink == -1) {
+        return;
+    }
+
+    NSString* __nullable bundleID = spotify.bundleID;
+    if (!bundleID) {
+        return;
+    }
+    NSRunningApplication* app =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:BGMNN(bundleID)].firstObject;
+    if (app) {
+        if (userDefaults.linkSpotifyVolume) {
+            [self updateSpotifyVolume:nil forApp:app];
+        } else {
+            ++spotifyVolumeRequest;
+            [self restoreSpotifyMixerForApp:app];
+        }
+    }
+}
+
+- (void) updateSpotifyVolume:(NSNumber* __nullable)requestedVolume
+                      forApp:(NSRunningApplication*)app {
+    NSUInteger request = ++spotifyVolumeRequest;
+    dispatch_async(spotifyVolumeQueue, ^{
+        NSNumber* volume = [spotify volumeForApplication:app settingVolume:requestedVolume];
+        // The menu can still be tracking when Spotify replies.
+        CFRunLoopRef runLoop = CFRunLoopGetMain();
+        NSArray* modes = @[NSDefaultRunLoopMode, NSEventTrackingRunLoopMode];
+        CFRunLoopPerformBlock(runLoop, (__bridge CFArrayRef)modes, ^{
+            if (request != spotifyVolumeRequest || !userDefaults.linkSpotifyVolume || app.terminated) {
+                return;
+            }
+            if (!volume) {
+                [self restoreSpotifyMixerForApp:app];
+                return;
+            }
+
+            CACFArray volumes([audioDevices bgmDevice].GetAppVolumes(), false);
+            SInt32 mixerVolume = [self getVolumeAndPanForApp:app fromVolumes:volumes].volume;
+            if (mixerVolume != -1 && mixerVolume != kDefaultMixerVolume) {
+                if (userDefaults.spotifyMixerVolumeBeforeLink == -1) {
+                    userDefaults.spotifyMixerVolumeBeforeLink = mixerVolume;
+                }
+                [self setSpotifyMixerVolume:kDefaultMixerVolume forApp:app];
+            }
+            linkedSpotifyApp = app;
+            [appVolumes setVolume:volume.intValue linked:YES forApp:app];
+        });
+        CFRunLoopWakeUp(runLoop);
+    });
+}
+
+- (void) restoreSpotifyMixerForApp:(NSRunningApplication*)app {
+    linkedSpotifyApp = nil;
+    NSInteger previousVolume = userDefaults.spotifyMixerVolumeBeforeLink;
+    if (previousVolume != -1) {
+        [self setSpotifyMixerVolume:(SInt32)previousVolume forApp:app];
+    }
+    CACFArray volumes([audioDevices bgmDevice].GetAppVolumes(), false);
+    SInt32 volume = [self getVolumeAndPanForApp:app fromVolumes:volumes].volume;
+    // The driver can only change the gain once Spotify has opened an audio stream.
+    if (volume == previousVolume && volume != -1) {
+        userDefaults.spotifyMixerVolumeBeforeLink = -1;
+    }
+    [appVolumes setVolume:volume == -1 ? kDefaultMixerVolume : volume linked:NO forApp:app];
+}
+
+- (void) setSpotifyMixerVolume:(SInt32)volume forApp:(NSRunningApplication*)app {
+    audioDevices.bgmDevice.SetAppVolume(volume, app.processIdentifier,
+                                        (__bridge_retained CFStringRef)app.bundleIdentifier);
+}
+
 #pragma mark Accessors
 
 - (void)  setVolume:(SInt32)volume
 forAppWithProcessID:(pid_t)processID
            bundleID:(NSString* __nullable)bundleID {
+    NSRunningApplication* linkedApp = linkedSpotifyApp;
+    if (bundleID && [spotify.bundleID isEqualToString:BGMNN(bundleID)]) {
+        if (userDefaults.linkSpotifyVolume && linkedApp && !linkedApp.terminated &&
+            linkedApp.processIdentifier == processID) {
+            [self updateSpotifyVolume:@(volume) forApp:linkedApp];
+            return;
+        }
+        // A manual mixer change supersedes any gain waiting to be restored.
+        ++spotifyVolumeRequest;
+        if (userDefaults.spotifyMixerVolumeBeforeLink != -1) {
+            userDefaults.spotifyMixerVolumeBeforeLink = -1;
+        }
+    }
+
     // Update the app's volume.
     audioDevices.bgmDevice.SetAppVolume(volume, processID, (__bridge_retained CFStringRef)bundleID);
 

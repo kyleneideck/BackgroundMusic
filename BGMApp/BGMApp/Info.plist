@@ -29,7 +29,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Background Music needs to control your music player app if you want it to automatically pause your music.</string>
+	<string>Background Music needs permission to pause your music automatically or link your Spotify volume.</string>
 	<key>NSAppleScriptEnabled</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
