@@ -22,6 +22,7 @@
 
 // Self Include
 #import "BGMPreferencesMenu.h"
+#import "BGMAppVolumesController.h"
 
 // Local Includes
 #import "BGMAutoPauseMusicPrefs.h"
@@ -59,6 +60,7 @@ static NSInteger const kAboutPanelMenuItemTag  = 4;
     NSTextField* pauseDelayLabel;
     NSTextField* maxUnpauseDelayLabel;
     BGMUserDefaults* userDefaults;
+    BGMAppVolumesController* appVolumes;
 }
 
 - (id) initWithBGMMenu:(NSMenu*)inBGMMenu
@@ -67,7 +69,8 @@ static NSInteger const kAboutPanelMenuItemTag  = 4;
          statusBarItem:(BGMStatusBarItem*)inStatusBarItem
             aboutPanel:(NSPanel*)inAboutPanel
  aboutPanelLicenseView:(NSTextView*)inAboutPanelLicenseView
-          userDefaults:(BGMUserDefaults*)inUserDefaults {
+          userDefaults:(BGMUserDefaults*)inUserDefaults
+            appVolumes:(BGMAppVolumesController*)inAppVolumes {
     if ((self = [super init])) {
         NSMenu* prefsMenu = [[inBGMMenu itemWithTag:kPreferencesMenuItemTag] submenu];
         
@@ -97,12 +100,24 @@ static NSInteger const kAboutPanelMenuItemTag  = 4;
         [aboutMenuItem setTarget:aboutPanel];
         [aboutMenuItem setAction:@selector(show)];
         
-        // Set up delay preferences
         userDefaults = inUserDefaults;
+        appVolumes = inAppVolumes;
+        NSMenuItem* linkSpotifyVolume = [[NSMenuItem alloc] initWithTitle:@"Link Spotify volume"
+                                                                 action:@selector(toggleSpotifyVolumeLink:)
+                                                          keyEquivalent:@""];
+        linkSpotifyVolume.target = self;
+        linkSpotifyVolume.state = userDefaults.linkSpotifyVolume ? NSOnState : NSOffState;
+        [prefsMenu addItem:linkSpotifyVolume];
         [self setupDelayPreferences:prefsMenu];
     }
     
     return self;
+}
+
+- (void) toggleSpotifyVolumeLink:(NSMenuItem*)sender {
+    userDefaults.linkSpotifyVolume = !userDefaults.linkSpotifyVolume;
+    sender.state = userDefaults.linkSpotifyVolume ? NSOnState : NSOffState;
+    [appVolumes refreshSpotifyVolume];
 }
 
 - (void) useBGMStatusBarIcon {

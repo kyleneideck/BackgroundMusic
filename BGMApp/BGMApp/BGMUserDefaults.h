@@ -45,6 +45,10 @@
 
 @property BOOL autoPauseMusicEnabled;
 
+@property BOOL linkSpotifyVolume;
+// Spotify's independent mixer volume, or -1 when there is no value to restore.
+@property NSInteger spotifyMixerVolumeBeforeLink;
+
 // The UIDs of the output devices most recently selected by the user. The most-recently selected
 // device is at index 0. See BGMPreferredOutputDevices.
 @property NSArray<NSString*>* preferredDeviceUIDs;

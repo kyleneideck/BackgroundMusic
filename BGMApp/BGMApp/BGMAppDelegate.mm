@@ -244,6 +244,8 @@ static NSString* const kOptShowDockIcon      = @"--show-dock-icon";
 }
 
 - (void) menuWillOpen:(NSMenu*)menu {
+    [appVolumes refreshSpotifyVolume];
+
     if (@available(macOS 10.16, *)) {
         // Set menu offset and check for any active menu items
         float menuOffset = 12.0;
@@ -326,7 +328,8 @@ static NSString* const kOptShowDockIcon      = @"--show-dock-icon";
                                               statusBarItem:statusBarItem
                                                  aboutPanel:self.aboutPanel
                                       aboutPanelLicenseView:self.aboutPanelLicenseView
-                                               userDefaults:userDefaults];
+                                               userDefaults:userDefaults
+                                                 appVolumes:appVolumes];
 
     // Enable/disable debug logging. Hidden unless you option-click the status bar icon.
     debugLoggingMenuItem =
@@ -372,7 +375,9 @@ static NSString* const kOptShowDockIcon      = @"--show-dock-icon";
     // Add the app volumes to the menu.
     appVolumes = [[BGMAppVolumesController alloc] initWithMenu:self.bgmMenu
                                                  appVolumeView:self.appVolumeView
-                                                  audioDevices:audioDevices];
+                                                  audioDevices:audioDevices
+                                                  musicPlayers:musicPlayers
+                                                  userDefaults:userDefaults];
 }
 
 - (void) applicationWillTerminate:(NSNotification*)aNotification {

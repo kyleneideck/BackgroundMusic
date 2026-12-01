@@ -27,6 +27,8 @@
 // System Includes
 #import <Cocoa/Cocoa.h>
 
+@class BGMMusicPlayers;
+@class BGMUserDefaults;
 
 #pragma clang assume_nonnull begin
 
@@ -39,7 +41,11 @@ typedef struct BGMAppVolumeAndPan {
 
 - (id) initWithMenu:(NSMenu*)menu
       appVolumeView:(NSView*)view
-       audioDevices:(BGMAudioDeviceManager*)audioDevices;
+       audioDevices:(BGMAudioDeviceManager*)audioDevices
+       musicPlayers:(BGMMusicPlayers*)musicPlayers
+       userDefaults:(BGMUserDefaults*)userDefaults;
+
+- (void) refreshSpotifyVolume;
 
 // See BGMBackgroundMusicDevice::SetAppVolume.
 - (void)  setVolume:(SInt32)volume

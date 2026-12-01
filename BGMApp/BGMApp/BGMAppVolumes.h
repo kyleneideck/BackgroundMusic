@@ -48,6 +48,7 @@
 
 - (BGMAppVolumeAndPan) getVolumeAndPanForApp:(NSRunningApplication*)app;
 - (void) setVolumeAndPan:(BGMAppVolumeAndPan)volumeAndPan forApp:(NSRunningApplication*)app;
+- (void) setVolume:(int)volume linked:(BOOL)linked forApp:(NSRunningApplication*)app;
 
 @end
 

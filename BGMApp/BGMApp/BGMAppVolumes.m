@@ -200,6 +200,18 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
 
 }
 
+- (void) setVolume:(int)volume linked:(BOOL)linked forApp:(NSRunningApplication*)app {
+    NSMenuItem* item = [self getMenuItemForApp:app];
+    for (NSView* subview in item.view.subviews) {
+        if ([subview isKindOfClass:BGMAVM_VolumeSlider.class]) {
+            BGMAVM_VolumeSlider* slider = (BGMAVM_VolumeSlider*)subview;
+            // Send one volume change at the end of the drag in linked mode.
+            slider.continuous = !linked;
+            [slider setRelativeVolume:volume];
+        }
+    }
+}
+
 // Create a blank menu item to copy as a template.
 - (NSMenuItem*) createBlankAppVolumeMenuItem {
     NSMenuItem* menuItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
@@ -580,7 +592,10 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
 
 - (void) setRelativeVolume:(int)relativeVolume {
     self.intValue = relativeVolume;
-    [self snap];
+    if (self.continuous) {
+        [self snap];
+    }
+    [self syncMuteButton];
 }
 
 - (void) appVolumeChanged {
@@ -591,13 +606,17 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
              appProcessID,
              self.intValue);
     
-    [self snap];
+    if (self.continuous) {
+        [self snap];
+    }
 
     // The values from our sliders are in
     // [kAppRelativeVolumeMinRawValue, kAppRelativeVolumeMaxRawValue] already.
     [controller setVolume:self.intValue forAppWithProcessID:appProcessID bundleID:appBundleID];
+    [self syncMuteButton];
+}
 
-    // Sync the mute button so it reflects muted/unmuted when the user drags the slider.
+- (void) syncMuteButton {
     for (NSView* subview in menuItem.view.subviews) {
         if ([subview isKindOfClass:[BGMAVM_VolumeMute class]]) {
             [(BGMAVM_VolumeMute*)subview bgm_syncForVolume:self.intValue];

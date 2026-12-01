@@ -32,6 +32,7 @@
 // System Includes
 #import <Cocoa/Cocoa.h>
 
+@class BGMAppVolumesController;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -43,7 +44,8 @@ NS_ASSUME_NONNULL_BEGIN
          statusBarItem:(BGMStatusBarItem*)inStatusBarItem
             aboutPanel:(NSPanel*)inAboutPanel
  aboutPanelLicenseView:(NSTextView*)inAboutPanelLicenseView
-          userDefaults:(BGMUserDefaults*)inUserDefaults;
+          userDefaults:(BGMUserDefaults*)inUserDefaults
+            appVolumes:(BGMAppVolumesController*)inAppVolumes;
 
 @end
 

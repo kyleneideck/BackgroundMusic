@@ -67,6 +67,45 @@
     return self.spotify.running;
 }
 
+- (NSNumber* __nullable) volumeForApplication:(NSRunningApplication*)application
+                                settingVolume:(NSNumber* __nullable)volume {
+    if (application.terminated) {
+        return nil;
+    }
+
+    pid_t pid = application.processIdentifier;
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 101400
+    if (@available(macOS 10.14, *)) {
+        NSAppleEventDescriptor* target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:pid];
+        OSStatus permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard,
+                                                                    typeWildCard, volume == nil);
+        if (permission != noErr) {
+            return nil;
+        }
+    }
+#endif
+
+    // Address this process so a queued volume change cannot launch or target a new Spotify instance.
+    if (application.terminated) {
+        return nil;
+    }
+    SpotifyApplication* spotify = [SBApplication applicationWithProcessIdentifier:pid];
+    if (!spotify.running) {
+        return nil;
+    }
+    spotify.delegate = scriptingBridge;
+    spotify.timeout = 120; // Two seconds in Apple event ticks.
+
+    if (volume) {
+        spotify.soundVolume = volume.integerValue;
+        if (spotify.lastError) {
+            return nil;
+        }
+    }
+    NSInteger currentVolume = spotify.soundVolume;
+    return spotify.lastError ? nil : @(currentVolume);
+}
+
 // isPlaying and isPaused check self.running first just in case Spotify is closed but self.spotify hasn't become
 // nil yet. In that case, reading self.spotify.playerState could make Scripting Bridge open Spotify.
 
