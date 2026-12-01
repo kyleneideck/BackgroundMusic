@@ -244,6 +244,12 @@ private:
 
         AudioDeviceIOProcID __nullable     ioProcID = nullptr;
         std::atomic<IOState>               state { IOState::Stopped };
+        // Guards BGMPlayThrough::mBuffer against this device's IOProc while
+        // AllocateBuffer/DeallocateBuffer run (they lock this mutex, plus every other record's,
+        // in mOutputDevices order). Each output device has its own mutex, so the output IOProcs
+        // never contend with each other -- only with the thread allocating/deallocating the
+        // buffer. See the comments in BGMPlayThrough.cpp.
+        CAMutex                          bufferMutex { "Playthrough ring buffer output" };
         // The relative volume of this output device (0.0-1.0). It's multiplied by mMasterVolume
         // in the IOProc.
         std::atomic<Float32>               gain { 1.0f };
@@ -331,8 +337,10 @@ private:
                                           IOState& outNewState);
 
 private:
-    std::unique_ptr<CARingBuffer>    mBuffer PT_GUARDED_BY(mBufferInputMutex)
-                                        PT_GUARDED_BY(mBufferOutputMutex) { nullptr };
+    // mBuffer is accessed by the IOProcs (see the comments in BGMPlayThrough.cpp): the input
+    // IOProc checks mBufferInputMutex, and each output IOProc checks its record's bufferMutex.
+    // AllocateBuffer and DeallocateBuffer lock all of them (in that order) while they touch it.
+    std::unique_ptr<CARingBuffer>    mBuffer { nullptr };
     // The format of the audio stored in mBuffer (i.e. the first output device's virtual format,
     // at the input device's sample rate). Used as the resamplers' source format. Set in
     // AllocateBuffer.
@@ -354,21 +362,20 @@ private:
     // The master volume applied to every output device (0.0-1.0). See SetMasterVolume.
     std::atomic<Float32>  mMasterVolume { 1.0f };
 
-    // mStateMutex is the general purpose mutex. mBufferInputMutex and mBufferOutputMutex are
-    // just used to make sure mBuffer, the ring buffer, is allocated when the IOProcs access it. See
-    // the comments in the IOProcs for details.
+    // mStateMutex is the general purpose mutex. mBufferInputMutex and the output device
+    // records' bufferMutexes are just used to make sure mBuffer, the ring buffer, is allocated
+    // when the IOProcs access it. The output IOProcs each use their own record's bufferMutex, so
+    // they never contend with each other -- only with the thread allocating/deallocating the
+    // buffer. See the comments in the IOProcs for details.
     //
     // If a thread might lock more than one of these mutexes, it *must* take them in this order:
     //     1. mStateMutex
     //     2. mBufferInputMutex
-    //     3. mBufferOutputMutex
+    //     3. the output device records' bufferMutexes, in mOutputDevices order
     //
     // TODO: It would be better to have a separate class for the buffer and its mutexes.
-    CAMutex             mStateMutex ACQUIRED_BEFORE(mBufferInputMutex)
-                            ACQUIRED_BEFORE(mBufferOutputMutex) { "Playthrough state" };
-    CAMutex             mBufferInputMutex ACQUIRED_BEFORE(mBufferOutputMutex)
-                            { "Playthrough ring buffer input" };
-    CAMutex             mBufferOutputMutex { "Playthrough ring buffer output" };
+    CAMutex             mStateMutex { "Playthrough state" };
+    CAMutex             mBufferInputMutex { "Playthrough ring buffer input" };
 
     // Signalled when an output IOProc runs. We use it to tell BGMDriver when the output device is ready to receive audio data.
     semaphore_t         mOutputDeviceIOProcSemaphore { SEMAPHORE_NULL };

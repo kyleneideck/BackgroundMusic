@@ -246,9 +246,21 @@ void    BGMPlayThrough::AllocateBuffer()
     mBufferFormat = outputFormat[0];
     
     // Need to lock the buffer mutexes to make sure the IOProcs aren't accessing it. The order is
-    // important here. We always lock them in the same order to prevent deadlocks.
+    // important here. We always lock them in the same order to prevent deadlocks: the input
+    // mutex first, then each output record's bufferMutex in mOutputDevices order. (An output
+    // IOProc only ever locks its own record's bufferMutex, so it can't deadlock against these.)
     CAMutex::Locker lockerInput(mBufferInputMutex);
-    CAMutex::Locker lockerOutput(mBufferOutputMutex);
+    // The output lockers live in a vector until the end of this scope, so the mutexes stay locked
+    // for the whole function. The thread-safety analyzer can't see through the vector, so tell it
+    // to shut up.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wthread-safety-analysis"
+    std::vector<std::unique_ptr<CAMutex::Locker>> outputLockers;
+    for(auto& outputDevice : mOutputDevices)
+    {
+        outputLockers.emplace_back(new CAMutex::Locker(outputDevice->bufferMutex));
+    }
+#pragma clang diagnostic pop
 
     mBuffer = std::unique_ptr<CARingBuffer>(new CARingBuffer);
 
@@ -266,9 +278,21 @@ void    BGMPlayThrough::AllocateBuffer()
 void    BGMPlayThrough::DeallocateBuffer()
 {
     // Need to lock the buffer mutexes to make sure the IOProcs aren't accessing it. The order is
-    // important here. We always lock them in the same order to prevent deadlocks.
+    // important here. We always lock them in the same order to prevent deadlocks: the input
+    // mutex first, then each output record's bufferMutex in mOutputDevices order. (An output
+    // IOProc only ever locks its own record's bufferMutex, so it can't deadlock against these.)
     CAMutex::Locker lockerInput(mBufferInputMutex);
-    CAMutex::Locker lockerOutput(mBufferOutputMutex);
+    // The output lockers live in a vector until the end of this scope, so the mutexes stay locked
+    // for the whole function. The thread-safety analyzer can't see through the vector, so tell it
+    // to shut up.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wthread-safety-analysis"
+    std::vector<std::unique_ptr<CAMutex::Locker>> outputLockers;
+    for(auto& outputDevice : mOutputDevices)
+    {
+        outputLockers.emplace_back(new CAMutex::Locker(outputDevice->bufferMutex));
+    }
+#pragma clang diagnostic pop
     mBuffer = nullptr;  // Note that the buffer's destructor will deallocate it.
 }
 
@@ -1336,11 +1360,11 @@ OSStatus    BGMPlayThrough::InputDeviceIOProc(AudioObjectID           inDevice,
     
     UInt32 framesToStore = inInputData->mBuffers[0].mDataByteSize / (SizeOf32(Float32) * 2);
 
-    // See the comments in OutputDeviceIOProc where it locks mBufferOutputMutex.
+    // See the comments in OutputDeviceIOProc where it locks its record's bufferMutex.
     CAMutex::Tryer tryer(refCon->mBufferInputMutex);
 
-    // Disable a warning about accessing mBuffer without holding both mBufferInputMutex and
-    // mBufferOutputMutex. Explained further in OutputDeviceIOProc.
+    // Disable a warning about accessing mBuffer without holding mBufferInputMutex and the output
+    // records' bufferMutexes. Explained further in OutputDeviceIOProc.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wthread-safety"
     if(tryer.HasLock() && refCon->mBuffer)
@@ -1456,19 +1480,24 @@ OSStatus    BGMPlayThrough::OutputDeviceIOProc(AudioObjectID           inDevice,
     // output device, this class (re)allocates the ring buffer (mBuffer). We try to take this
     // lock before accessing the buffer to make sure it's allocated.
     //
-    // If we don't get the lock, another thread must be allocating or deallocating it, so we just
-    // give up. We can't avoid audio glitches while changing devices anyway. This class tries to
-    // make sure the IOProcs aren't running when it allocates the buffer, but it can't guarantee
-    // that.
+    // Each output device has its own lock (record->bufferMutex), so the output IOProcs never
+    // contend with each other; the only other thread that takes these locks is the one allocating
+    // or deallocating the buffer (AllocateBuffer and DeallocateBuffer lock every record's lock,
+    // in mOutputDevices order).
+    //
+    // If we don't get the lock, another thread must be allocating or deallocating the buffer, so
+    // we just give up. We can't avoid audio glitches while changing devices anyway. This class
+    // tries to make sure the IOProcs aren't running when it allocates the buffer, but it can't
+    // guarantee that.
     //
     // Note that this is only realtime safe because we only try to lock the mutex. If another
     // thread has the mutex, it will be a non-realtime thread, so we can't wait for it.
-    CAMutex::Tryer tryer(refCon->mBufferOutputMutex);
+    CAMutex::Tryer tryer(record->bufferMutex);
 
-    // Disable a warning about accessing mBuffer without holding both mBufferInputMutex and
-    // mBufferOutputMutex. The input IOProc always writes ahead of where the output IOProc will read
-    // in a given IO cycle, so it's safe for them to read and write at the same time. Multiple output
-    // IOProcs can read at the same time because Fetch doesn't modify the buffer's state.
+    // Disable a warning about accessing mBuffer without holding mBufferInputMutex and the output
+    // records' bufferMutexes. The input IOProc always writes ahead of where the output IOProc will
+    // read in a given IO cycle, so it's safe for them to read and write at the same time. Multiple
+    // output IOProcs can read at the same time because Fetch doesn't modify the buffer's state.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wthread-safety"
     if(tryer.HasLock() && refCon->mBuffer)
