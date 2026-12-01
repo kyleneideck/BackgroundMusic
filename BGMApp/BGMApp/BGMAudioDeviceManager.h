@@ -95,6 +95,12 @@ static const int kBGMErrorCode_ReturningEarly       = 2;
 // if the enabled set changed. Call when the list of connected devices changes.
 - (void) pruneDisconnectedOutputDevices;
 
+// Re-enable the connected output devices the user previously enabled, but that are not in the
+// current state (e.g. they were disconnected at launch and have now reconnected), restoring their
+// gains and mute states. Does nothing if no such devices reconnected. Call when the list of
+// connected devices changes.
+- (void) reconnectEnabledOutputDevices;
+
 #ifdef __cplusplus
 // The virtual device published by BGMDriver.
 - (BGMBackgroundMusicDevice) bgmDevice;

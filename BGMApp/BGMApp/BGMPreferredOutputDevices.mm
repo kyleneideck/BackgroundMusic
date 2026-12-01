@@ -262,9 +262,13 @@ NSString* const kAudioSystemSettingsPlist =
         // have been.) The remaining enabled devices keep playing audio.
         [_devices pruneDisconnectedOutputDevices];
 
-        // If at least one enabled device is still connected, we're done. (BGMApp no longer
-        // auto-switches to newly connected devices, since the user controls which devices are
-        // enabled.)
+        // Re-enable the newly connected devices the user previously enabled (e.g. a Bluetooth
+        // speaker that was powered on), restoring their gains. (Does nothing if none reconnected.)
+        [_devices reconnectEnabledOutputDevices];
+
+        // If at least one enabled device is still connected, we're done. (BGMApp doesn't
+        // auto-enable newly connected devices the user hasn't enabled, since the user controls
+        // which devices are enabled.)
         if ([_devices enabledOutputDeviceIDs].count > 0) {
             DebugMsg("BGMPreferredOutputDevices::connectedDeviceListChanged: "
                      "Still have %lu enabled output device(s).", (unsigned long)[_devices enabledOutputDeviceIDs].count);

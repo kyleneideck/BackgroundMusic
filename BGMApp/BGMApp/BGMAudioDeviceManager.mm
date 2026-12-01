@@ -41,7 +41,8 @@
 #import "CAPropertyAddress.h"
 
 // STL Includes
-#include <cmath>  // For fabs
+#include <cmath>   // For fabs
+#include <utility> // For std::pair
 #include <vector>
 
 
@@ -752,11 +753,139 @@ struct BGMOutputDeviceState {
             BGMLogAndSwallowExceptions("BGMAudioDeviceManager::pruneDisconnectedOutputDevices", [&] {
                 [self rebuildPlaythrough];
             });
-            [self persistOutputDeviceSettings];
+
+            // Deliberately don't persist the state here: persistOutputDeviceSettings would drop
+            // the pruned device's saved settings, and we keep them so the device is re-enabled
+            // automatically when it reconnects (see reconnectEnabledOutputDevices).
             [self propagateOutputDeviceChange];
         }
         // Otherwise no enabled devices are left. BGMPreferredOutputDevices will restore a
         // preferred one.
+    } @finally {
+        [stateLock unlock];
+    }
+}
+
+// Re-enables the connected output devices the user previously enabled, but that are not in the
+// current state (e.g. they were disconnected at launch and have now reconnected), restoring
+// their gains and mute states. Does nothing if no such devices reconnected.
+- (void) reconnectEnabledOutputDevices {
+    @try {
+        [stateLock lock];
+
+        if (!userDefaults) {
+            return;
+        }
+
+        NSDictionary* __nullable settings = [userDefaults outputDeviceSettings];
+
+        if (![settings isKindOfClass:[NSDictionary class]] || settings.count == 0) {
+            return;
+        }
+
+        // Get the IDs of the connected devices.
+        CAHALAudioSystemObject audioSystem;
+        UInt32 numDevices = audioSystem.GetNumberAudioDevices();
+        CAAutoArrayDelete<AudioObjectID> deviceIDs(numDevices);
+        audioSystem.GetAudioDevices(numDevices, deviceIDs);
+
+        // Find the connected devices that are saved as enabled but are not in the current state.
+        // (They must have been disconnected when the state was last set, and have now
+        // reconnected.) Devices that are already in the state are left alone: if the user
+        // disabled one, that's the most recent intent.
+        std::vector<std::pair<AudioObjectID, NSDictionary*>> toEnable;
+
+        for (NSString* uid in settings) {
+            id entry = settings[uid];
+
+            if (![entry isKindOfClass:[NSDictionary class]] ||
+                ![entry[@"enabled"] boolValue]) {
+                continue;
+            }
+
+            for (UInt32 i = 0; i < numDevices; i++) {
+                bool match = false;
+
+                BGMLogAndSwallowExceptions("reconnectEnabledOutputDevices", [&] {
+                    CFStringRef deviceUID = BGMAudioDevice(deviceIDs[i]).CopyDeviceUID();
+                    match = (CFStringCompare(deviceUID, (__bridge CFStringRef)uid, 0) == kCFCompareEqualTo);
+                    CFRelease(deviceUID);
+                });
+
+                if (!match || [self findStateForDeviceID:deviceIDs[i]]) {
+                    continue;
+                }
+
+                toEnable.push_back({ deviceIDs[i], (NSDictionary*)entry });
+            }
+        }
+
+        if (toEnable.empty()) {
+            return;
+        }
+
+        // Add the reconnected devices to the state, restoring their saved gains and mute states.
+        for (const auto& reconnect : toEnable) {
+            BGMOutputDeviceState* state = [self findStateForDeviceID:reconnect.first];
+            if (!state) {
+                outputDeviceStates.push_back({ reconnect.first, YES, kDefaultOutputDeviceGain, false });
+                state = &outputDeviceStates.back();
+            }
+
+            state->enabled = YES;
+
+            // Restore the saved gain. A saved gain of 0.0 is valid (the user set the slider to
+            // zero), so only use the default if there's no saved gain at all.
+            NSNumber* __nullable savedGain = reconnect.second[@"gain"];
+            if ([savedGain isKindOfClass:[NSNumber class]]) {
+                state->gain = MAX(0.0f, MIN(1.0f, (float)[savedGain floatValue]));
+            }
+
+            // Older saved settings don't have a "muted" key; treat it as unmuted.
+            state->muted = [reconnect.second[@"muted"] boolValue];
+        }
+
+        // Reverts the reconnected devices and tries to restore the previous configuration, if
+        // the rebuild below fails.
+        auto revert = [&] {
+            for (const auto& reconnect : toEnable) {
+                for (auto it = outputDeviceStates.begin(); it != outputDeviceStates.end(); ++it) {
+                    if (it->deviceID == reconnect.first) {
+                        outputDeviceStates.erase(it);
+                        break;
+                    }
+                }
+            }
+
+            BGMLogAndSwallowExceptions("reconnectEnabledOutputDevices", [&] {
+                [self rebuildPlaythrough];
+            });
+        };
+
+        try {
+            [self rebuildPlaythrough];
+        } catch (const CAException& e) {
+            revert();
+            BGMLogExceptionIn("BGMAudioDeviceManager::reconnectEnabledOutputDevices", e);
+            return;
+        } catch (...) {
+            revert();
+            LogError("BGMAudioDeviceManager::reconnectEnabledOutputDevices: Unknown exception");
+            return;
+        }
+
+        [self persistOutputDeviceSettings];
+        [self propagateOutputDeviceChange];
+
+        for (const auto& reconnect : toEnable) {
+            BGMLogAndSwallowExceptions("reconnectEnabledOutputDevices", [&] {
+                CFStringRef deviceUID = BGMAudioDevice(reconnect.first).CopyDeviceUID();
+                DebugMsg("BGMAudioDeviceManager::reconnectEnabledOutputDevices: Re-enabled %s (%u)",
+                         deviceUID ? CFStringGetCStringPtr(deviceUID, kCFStringEncodingUTF8) : "?",
+                         reconnect.first);
+                CFRelease(deviceUID);
+            });
+        }
     } @finally {
         [stateLock unlock];
     }
