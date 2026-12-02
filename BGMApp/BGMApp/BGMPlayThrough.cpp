@@ -1186,6 +1186,11 @@ OSStatus    BGMPlayThrough::Stop()
             Float64 expectedMaxOutputCycleNs = 0;
             for(const auto& outputDevice : mOutputDevices)
             {
+                // IsAlive() (and the property reads below) throw a CAException if the device just
+                // disconnected -- which is exactly the situation we're in if we're stopping
+                // playthrough in response to it. That's fine: its IOProc state was set to Stopped
+                // above, so it doesn't affect the wait timeout.
+                CATry
                 if(outputDevice->device.IsAlive())
                 {
                     expectedMaxOutputCycleNs = std::max(
@@ -1193,6 +1198,7 @@ OSStatus    BGMPlayThrough::Stop()
                         outputDevice->device.GetIOBufferSize() *
                                 (1 / outputDevice->device.GetNominalSampleRate()) * NSEC_PER_SEC);
                 }
+                CACatch
             }
 
             UInt64 expectedMaxCycleNs =
