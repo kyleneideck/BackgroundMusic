@@ -136,6 +136,63 @@ playing audio if you can.
 
 To manually build and install, see [MANUAL_INSTALL.md](https://github.com/kyleneideck/BackgroundMusic/blob/master/MANUAL-INSTALL.md).
 
+### Option 3
+
+Build and run from source with `xcodebuild` (no install script; useful for development). Requires the full
+[Xcode](https://developer.apple.com/xcode/download/) app (not just the Command Line Tools). Run everything from the
+directory containing the project.
+
+**1. Build and install the HAL driver (once per machine)** — this publishes the virtual **Background Music** device:
+
+```bash
+xcodebuild -project BGMDriver/BGMDriver.xcodeproj -target PublicUtility -configuration Debug
+xcodebuild -project BGMDriver/BGMDriver.xcodeproj -configuration Debug BGMDriver/BGMDriver/quick_install.sh
+# Installs to /Library/Audio/Plug-Ins/HAL and restarts coreaudiod (prompts for sudo)
+```
+
+**2. Build and install the XPC helper (once per machine)**:
+
+```bash
+sudo xcodebuild -project BGMApp/BGMApp.xcodeproj -target BGMXPCHelper \
+                DSTROOT="/" INSTALL_PATH="$(BGMApp/BGMXPCHelper/safe_install_dir.sh)" \
+                -configuration Debug install
+```
+
+**3. Build the app**:
+
+```bash
+xcodebuild -project BGMApp/BGMApp.xcodeproj -scheme "Background Music" -configuration Debug build
+```
+
+**4. Run it**:
+
+```bash
+open ~/Library/Developer/Xcode/DerivedData/BGMApp-*/Build/Products/Debug/"Background Music.app"
+```
+
+On first launch, grant the app **microphone** access when prompted — it's required for the **Background Music**
+device to serve as the default input device (see [Recording system audio](#recording-system-audio)). The virtual
+device then appears in `System Settings > Sound` as both the default input and output device, and the menu bar
+icon lists the apps and output devices to control.
+
+**Unit tests**:
+
+```bash
+xcodebuild -project BGMApp/BGMApp.xcodeproj -scheme "Background Music" -configuration Debug \
+           test -only-testing:BGMAppUnitTests
+```
+
+<details><summary>Notes</summary>
+
+- Debug builds abort on any logged Core Audio exception (`CADebuggerStop()` in `CADebugMacros.cpp`) — intentional
+  fail-fast for development; release builds log and continue.
+- If you hit ownership problems in the build directory after the `sudo` helper install: `sudo chown -R $(whoami):staff BGMApp/build`.
+- Per-app volumes and device settings are stored in user defaults (`OutputDeviceSettings`); delete the
+  **Background Music** defaults (`defaults delete com.bearisdriving.BGM.App`) if you want to reset to first-run
+  behavior (device volumes default to 50%).
+
+</details>
+
 # Uninstall
 
 To uninstall **Background Music** from your system, follow these steps:
@@ -185,6 +242,9 @@ meeting volume.
 
 - **[A Chrome bug](https://bugs.chromium.org/p/chromium/issues/detail?id=557620) stops Chrome from switching to the Background Music device after you open Background Music.**
     - Chrome's audio will still play, but **Background Music** won't be aware of it.
+
+- **A persistent buzzing or noise ("brrrrr"), or audio cuts out entirely, after Background Music is force-quit or crashes.**
+    - This can happen when the app exits abnormally while its Core Audio IOProcs are still registered, leaving stale state in the system audio pipeline. Restart the audio daemon to clear it: `sudo killall coreaudiod` (macOS restarts it automatically; all audio briefly stops while it comes back).
 
 - **Some applications play notification sounds that are only just long enough to trigger an auto-pause.**
     - Increase the `kPauseDelayNSec` constant in [BGMAutoPauseMusic.mm](/BGMApp/BGMApp/BGMAutoPauseMusic.mm). It will increase your music's overlap time over other audio, so don't increase it too much. See [#5](https://github.com/kyleneideck/BackgroundMusic/issues/5) for details.
