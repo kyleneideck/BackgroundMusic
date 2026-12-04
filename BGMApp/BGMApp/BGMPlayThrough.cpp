@@ -112,11 +112,13 @@ void    BGMPlayThrough::Init(BGMAudioDevice inInputDevice, const std::vector<BGM
     }
     mOutputDevices = std::move(newOutputDevices);
 
+    bool allOutputStatesLockFree = true;
     for(const auto& outputDevice : mOutputDevices)
     {
-        BGMAssert(outputDevice->state.is_lock_free(),
-                  "BGMPlayThrough::BGMPlayThrough: !OutputDevice.state.is_lock_free()");
+        allOutputStatesLockFree = allOutputStatesLockFree && outputDevice->state.is_lock_free();
     }
+    BGMAssert(allOutputStatesLockFree,
+              "BGMPlayThrough::BGMPlayThrough: !OutputDevice.state.is_lock_free()");
     
     AllocateBuffer();
     
@@ -335,11 +337,13 @@ void    BGMPlayThrough::CreateIOProcIDs()
               "BGMPlayThrough::CreateIOProcIDs: Tried to create IOProcs when playthrough was already running");
     BGMAssert(mInputDeviceIOProcID == nullptr,
               "BGMPlayThrough::CreateIOProcIDs: mInputDeviceIOProcID must be destroyed first.");
+    bool allOutputIOProcIDsDestroyed = true;
     for(const auto& outputDevice : mOutputDevices)
     {
-        BGMAssert(outputDevice->ioProcID == nullptr,
-                  "BGMPlayThrough::CreateIOProcIDs: An output device IOProc ID must be destroyed first.");
+        allOutputIOProcIDsDestroyed = allOutputIOProcIDsDestroyed && (outputDevice->ioProcID == nullptr);
     }
+    BGMAssert(allOutputIOProcIDsDestroyed,
+              "BGMPlayThrough::CreateIOProcIDs: An output device IOProc ID must be destroyed first.");
     BGMAssert(CheckIOProcsAreStopped(),
               "BGMPlayThrough::CreateIOProcIDs: IOProcs not ready.");
     
@@ -924,10 +928,12 @@ void    BGMPlayThrough::Start()
     Activate();
     
     BGMAssert(mInputDeviceIOProcID != nullptr, "BGMPlayThrough::Start: Null IOProc ID");
+    bool allOutputIOProcIDsCreated = true;
     for(const auto& outputDevice : mOutputDevices)
     {
-        BGMAssert(outputDevice->ioProcID != nullptr, "BGMPlayThrough::Start: Null IOProc ID");
+        allOutputIOProcIDsCreated = allOutputIOProcIDsCreated && (outputDevice->ioProcID != nullptr);
     }
+    BGMAssert(allOutputIOProcIDsCreated, "BGMPlayThrough::Start: Null IOProc ID");
     
     if((mInputDeviceIOProcState != IOState::Stopped) ||
        std::any_of(mOutputDevices.begin(), mOutputDevices.end(),
