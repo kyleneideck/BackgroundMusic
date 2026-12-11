@@ -233,6 +233,17 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
     return [bgmMenu indexOfItemWithTag:kSeparatorBelowVolumesMenuItemTag] - 1;
 }
 
+// The show/hide button's cell keeps its menu item as representedObject, and the menu item owns the
+// button through its view, so a removed item never gets freed. Break that cycle when removing one.
+// (Without this, every app launch leaked a whole menu item: 120k of them, 7.6 GB, after 4 days.)
+- (void) releaseAppVolumeMenuItem:(NSMenuItem*)item {
+    for (NSView* subview in item.view.subviews) {
+        if ([subview isKindOfClass:[NSControl class]]) {
+            ((NSControl*)subview).cell.representedObject = nil;
+        }
+    }
+}
+
 - (void) removeMenuItemForApp:(NSRunningApplication*)app {
     // Subtract two extra positions to skip the More Apps menu and the spacer menu item above it.
     NSInteger lastAppVolumeMenuItemIndex = [self lastMenuItemIndex] - 2;
@@ -247,6 +258,7 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
 
         if ([itemApp isEqual:app]) {
             [bgmMenu removeItem:item];
+            [self releaseAppVolumeMenuItem:item];
             numMenuItems--;
             return;
         }
@@ -260,6 +272,7 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
 
         if ([itemApp isEqual:app]) {
             [moreAppsMenu removeItem:item];
+            [self releaseAppVolumeMenuItem:item];
             return;
         }
     }
@@ -343,11 +356,16 @@ static NSString* const kMoreAppsMenuTitle          = @"More Apps";
     // Remove all of the menu items this class adds to the menu except for the last two, which are
     // the More Apps menu item and the invisible spacer above it.
     while (numMenuItems > 2) {
-        [bgmMenu removeItemAtIndex:[self firstMenuItemIndex]];
+        NSMenuItem* item = [bgmMenu itemAtIndex:[self firstMenuItemIndex]];
+        [bgmMenu removeItem:item];
+        [self releaseAppVolumeMenuItem:item];
         numMenuItems--;
     }
 
     // The More Apps menu only contains app volume menu items, so we can just remove everything.
+    for (NSMenuItem* item in moreAppsMenu.itemArray) {
+        [self releaseAppVolumeMenuItem:item];
+    }
     [moreAppsMenu removeAllItems];
 }
 
